@@ -165,6 +165,13 @@
   .hist-item .res.ok { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-line); }
   .hist-item .res.bad { color: var(--bad); background: var(--bad-bg); border-color: var(--bad-line); }
   .mode-tag { font-size: 11px; color: var(--soft); border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; margin-left: 6px; }
+  .month-filter { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; margin: 2px 0 6px; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .month-filter::-webkit-scrollbar { display: none; }
+  .mchip {
+    flex: 0 0 auto; font-family: inherit; font-size: 13px; padding: 6px 12px; border-radius: 999px;
+    border: 1px solid var(--line); background: #fff; color: var(--soft); cursor: pointer; touch-action: manipulation;
+  }
+  .mchip.on { border-color: var(--primary); color: var(--primary); background: var(--primary-bg); font-weight: 600; }
 
   /* 放大查看 */
   .zoom { position: fixed; inset: 0; background: rgba(17,24,39,.94); z-index: 60; display: none; overflow: auto; padding: 12px; }
@@ -289,6 +296,7 @@
     extraIndex: 0,       // 「换一题」偏移
     review: null,        // 从错题本/收藏进入时携带的 qid
     reviewFrom: 'wrong', // 记住从哪个列表进来的
+    histMonth: 'all',    // 历史页的月份筛选：'all' 或 'YYYY-MM'
   };
 
   /* ---------- 存储（隐私模式下降级） ---------- */
@@ -803,23 +811,44 @@
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   }
 
-  // 按日期倒序分组，组内按作答时间正序（先今日题、后加练）
+  // 有数据的月份（倒序），用于月份筛选
+  function historyMonths(h) {
+    const set = new Set();
+    Object.keys(h).forEach(date => {
+      if (h[date] && Object.keys(h[date]).length) set.add(date.slice(0, 7));
+    });
+    return Array.from(set).sort().reverse();
+  }
+
+  // 按日期倒序分组，组内按作答时间倒序（最近做的在最上面）
   function renderHistory() {
     const h = historyBook();
+    const months = historyMonths(h);
+    if (state.histMonth !== 'all' && !months.includes(state.histMonth)) state.histMonth = 'all';
+
     const dates = Object.keys(h)
       .filter(date => h[date] && Object.keys(h[date]).length)
+      .filter(date => state.histMonth === 'all' || date.slice(0, 7) === state.histMonth)
       .sort()
       .reverse();
 
+    const monthsBar = months.length > 1
+      ? `<div class="month-filter">
+          <button class="mchip ${state.histMonth === 'all' ? 'on' : ''}" data-month="all">全部</button>
+          ${months.map(m => `<button class="mchip ${state.histMonth === m ? 'on' : ''}" data-month="${esc(m)}">${esc(m)}</button>`).join('')}
+        </div>`
+      : '';
+
     if (!dates.length) {
-      view.innerHTML = `<div class="section-title">做题历史</div>
+      view.innerHTML = `<div class="section-title">做题历史</div>${monthsBar}
         <div class="empty">还没有做题记录。<br>每做完一题都会记在这里（今日题、换一题加练、错题重做），按日期分组。</div>`;
+      bindMonthChips();
       return;
     }
 
     let total = 0;
     const groups = dates.map(date => {
-      const entries = Object.values(h[date]).sort((a, b) => (a.ts || 0) - (b.ts || 0));
+      const entries = Object.values(h[date]).sort((a, b) => (b.ts || 0) - (a.ts || 0));
       const okN = entries.filter(e => e.ok).length;
 
       const items = entries.map(e => {
@@ -845,11 +874,24 @@
       </div>${items}`;
     }).join('');
 
-    view.innerHTML = `<div class="section-title">做题历史（${total} 题 · ${dates.length} 天）</div>${groups}`;
+    const scope = state.histMonth === 'all' ? '' : ` · ${state.histMonth}`;
+    view.innerHTML = `<div class="section-title">做题历史${scope}（${total} 题 · ${dates.length} 天）</div>${monthsBar}${groups}`;
 
     view.querySelectorAll('[data-open]').forEach(el => {
       el.addEventListener('click', () => openReview(el.dataset.open));
     });
+    bindMonthChips();
+
+    function bindMonthChips() {
+      view.querySelectorAll('[data-month]').forEach(el => {
+        el.addEventListener('click', () => {
+          if (state.histMonth === el.dataset.month) return;
+          state.histMonth = el.dataset.month;
+          renderHistory();
+          window.scrollTo(0, 0);
+        });
+      });
+    }
   }
 
   function loadDailyQuestion() {
