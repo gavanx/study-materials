@@ -7,8 +7,9 @@
  * - 打开页面时拉取同一「家庭口令」下的事件，合并回本地。
  *
  * 事件模型（集合 quiz_events）：
- *   { family, kind: 'done'|'undone'|'wrong'|'fav'|'unfav', qid, date, ok, ts, uid }
- * 合并规则：done/undone 按 ts 升序回放，后者覆盖前者；wrong 按次数累计；fav/unfav 取时间最新的一条。
+ *   { family, kind: 'done'|'undone'|'practice'|'wrong'|'fav'|'unfav', qid, date, ok, mode, ts, uid }
+ * 合并规则：done/undone 按 ts 升序回放，后者覆盖前者；practice 按（日期, 题目）取最新一次；
+ *          wrong 按次数累计；fav/unfav 取时间最新的一条。
  */
 (function () {
   'use strict';
@@ -200,11 +201,23 @@
   }
 
   /* ---------- 合并 ---------- */
-  // 把云端事件合并进本地三本账，返回 {progress, wrong, fav} 合并后的对象
+  // 撤销某天的打卡时，历史里当天那道「今日题」也跟着撤掉（加练/重做保留）
+  function dropCheckinHistory(history, date) {
+    const day = history[date];
+    if (!day) return;
+    Object.keys(day).forEach(k => { if (!day[k] || day[k].mode === 'today') delete day[k]; });
+    if (!Object.keys(day).length) delete history[date];
+  }
+
+  // 把云端事件合并进本地四本账，返回 {progress, wrong, fav, history} 合并后的对象
   function merge(local, events) {
     const progress = Object.assign({}, local.progress || {});
     const wrong = Object.assign({}, local.wrong || {});
     const fav = Object.assign({}, local.fav || {});
+    const history = {};
+    Object.keys(local.history || {}).forEach(d => {
+      history[d] = Object.assign({}, local.history[d]);
+    });
 
     events.forEach(ev => {
       if (!ev || !ev.kind) return;
@@ -214,6 +227,14 @@
         // 家长把当天题目恢复为未做：撤销这一天的打卡。
         // 事件按 ts 升序回放，所以「重置后重做」的新 done 事件排在它后面，会正常重新记上。
         delete progress[ev.date];
+        dropCheckinHistory(history, ev.date);
+      } else if (ev.kind === 'practice' && ev.date && ev.qid) {
+        // 每题作答都进历史；同一天同一题取最新一次
+        const day = history[ev.date] || (history[ev.date] = {});
+        const cur = day[ev.qid];
+        if (!cur || (ev.ts || 0) >= (cur.ts || 0)) {
+          day[ev.qid] = { qid: ev.qid, ok: !!ev.ok, ts: ev.ts || 0, mode: ev.mode || 'today' };
+        }
       } else if (ev.kind === 'wrong' && ev.qid) {
         const cur = wrong[ev.qid];
         if (!cur) wrong[ev.qid] = { ts: ev.ts, times: 1 };
@@ -224,7 +245,7 @@
         if (fav[ev.qid] && ev.ts >= (fav[ev.qid].ts || 0)) delete fav[ev.qid];
       }
     });
-    return { progress, wrong, fav };
+    return { progress, wrong, fav, history };
   }
 
   async function syncDown() {

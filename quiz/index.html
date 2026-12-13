@@ -153,6 +153,19 @@
   .section-title { font-size: 16px; font-weight: 700; margin: 4px 0 12px; }
   .hint { font-size: 13px; color: var(--soft); line-height: 1.7; margin-top: 8px; }
 
+  /* 历史（按日期分组） */
+  .day-head { display: flex; align-items: baseline; gap: 8px; margin: 18px 0 8px; }
+  .day-head b { font-size: 15px; }
+  .day-head .day-date { font-size: 12.5px; color: var(--soft); }
+  .day-head .day-stat { margin-left: auto; font-size: 12.5px; color: var(--soft); }
+  .hist-item .res {
+    flex: 0 0 auto; font-size: 12px; font-weight: 700; border-radius: 999px;
+    padding: 2px 8px; border: 1px solid var(--line); color: var(--soft); background: #f8fafc;
+  }
+  .hist-item .res.ok { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-line); }
+  .hist-item .res.bad { color: var(--bad); background: var(--bad-bg); border-color: var(--bad-line); }
+  .mode-tag { font-size: 11px; color: var(--soft); border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; margin-left: 6px; }
+
   /* 放大查看 */
   .zoom { position: fixed; inset: 0; background: rgba(17,24,39,.94); z-index: 60; display: none; overflow: auto; padding: 12px; }
   .zoom.show { display: block; }
@@ -229,6 +242,7 @@
   <button data-tab="today" class="on"><span class="ico">📅</span>今日</button>
   <button data-tab="wrong"><span class="ico">📕</span>错题本<span class="badge" data-wrong-badge hidden>0</span></button>
   <button data-tab="fav"><span class="ico">⭐</span>收藏</button>
+  <button data-tab="history"><span class="ico">🕘</span>历史</button>
 </nav>
 
 <aside class="rail" id="rail">
@@ -237,6 +251,7 @@
   <button data-tab="today" class="on"><span class="ico">📅</span>今日</button>
   <button data-tab="wrong"><span class="ico">📕</span>错题本<span class="badge" data-wrong-badge hidden>0</span></button>
   <button data-tab="fav"><span class="ico">⭐</span>收藏</button>
+  <button data-tab="history"><span class="ico">🕘</span>历史</button>
   <button id="syncBtnRail" style="margin-top:auto"><span class="ico">☁</span>同步</button>
 </aside>
 
@@ -258,6 +273,7 @@
 
   const STORE = {
     progress: 'quiz_progress',   // { 'YYYY-MM-DD': { qid, ok } }
+    history:  'quiz_history',    // { 'YYYY-MM-DD': { [qid]: { qid, ok, ts, mode } } }
     wrong:    'quiz_wrong',      // { qid: { ts, times } }
     fav:      'quiz_fav',        // { qid: { ts } }
   };
@@ -346,6 +362,7 @@
     return !state.review && state.extraIndex === 0;
   }
   function markDone(qid, ok) {
+    recordHistory(qid, ok);         // 历史每次都记（今日题 / 加练 / 重做）
     if (!countsForCheckin()) return;
     const p = progress();
     if (!p[state.date]) {           // 只记录当天第一次完成的那题
@@ -354,6 +371,43 @@
       renderStreak();
       if (window.QuizSync) QuizSync.push({ kind: 'done', qid, date: state.date, ok });
     }
+  }
+
+  /* ---------- 做题历史（按天分组） ----------
+     打卡只认当天第一道「今日题」，但孩子一天可能做好几道（换一题加练、错题重做），
+     这些都单独记进 quiz_history，给「历史」页回看。 */
+  const MODE_LABEL = { today: '今日题', extra: '加练', review: '重做' };
+  const HISTORY_DAYS_MAX = 800;      // 最多留 800 天，避免 localStorage 无限膨胀
+
+  function historyBook() { return read(STORE.history, {}); }
+  function answerMode() {
+    return state.review ? 'review' : (state.extraIndex > 0 ? 'extra' : 'today');
+  }
+  // 同一天同一道题只留最新一次作答，列表不至于被重复尝试刷屏
+  function recordHistory(qid, ok) {
+    const h = historyBook();
+    const day = h[state.date] || (h[state.date] = {});
+    const mode = answerMode();
+    day[qid] = { qid, ok: !!ok, ts: Date.now(), mode };
+    const dates = Object.keys(h).sort();
+    while (dates.length > HISTORY_DAYS_MAX) delete h[dates.shift()];
+    write(STORE.history, h);
+    if (window.QuizSync) QuizSync.push({ kind: 'practice', qid, date: state.date, ok: !!ok, mode });
+  }
+  // 老版本只有打卡记录（每天一道），回填进历史，升级后也能看到过去的题
+  function seedHistory() {
+    const p = progress();
+    const h = historyBook();
+    let changed = false;
+    Object.keys(p).forEach(date => {
+      const rec = p[date];
+      if (!rec || !rec.qid) return;
+      if (h[date] && Object.keys(h[date]).length) return;
+      const d = parseDate(date);
+      h[date] = { [rec.qid]: { qid: rec.qid, ok: !!rec.ok, ts: rec.ts || (d ? d.getTime() : Date.now()), mode: 'today' } };
+      changed = true;
+    });
+    if (changed) write(STORE.history, h);
   }
   function streakDays() {
     const p = progress();
@@ -382,6 +436,16 @@
 
     delete p[state.date];
     write(STORE.progress, p);
+
+    // 历史里当天那道「今日题」也撤掉；当天加练/重做的记录保留
+    const h = historyBook();
+    const day = h[state.date];
+    if (day) {
+      Object.keys(day).forEach(k => { if (day[k].mode === 'today') delete day[k]; });
+      if (!Object.keys(day).length) delete h[state.date];
+      write(STORE.history, h);
+    }
+
     renderStreak();
 
     state.extraIndex = 0;
@@ -451,7 +515,8 @@
     renderBadge();
     if (state.tab === 'today') renderToday();
     else if (state.tab === 'wrong') renderList('wrong');
-    else renderList('fav');
+    else if (state.tab === 'fav') renderList('fav');
+    else renderHistory();
   }
 
   // 题干以文字为主（扫描件缩到卡片宽度会糊），原图折叠在下面，带图的题默认展开
@@ -521,7 +586,7 @@
              <button class="btn ghost" id="nextBtn">换一题</button>`}
       </div>
       <div class="hint">${state.review
-        ? '这是从错题本/收藏里打开的题目，答完可以返回继续挑题。'
+        ? '这是从错题本 / 收藏 / 历史里打开的题目，答完可以返回继续挑题。'
         : `每天只有一道「今日题」计入打卡；「换一题」不计入打卡，用来加练。题库一轮 ${practicePool().length} 天不重复。`}</div>
     `;
 
@@ -714,6 +779,79 @@
     window.scrollTo(0, 0);
   }
 
+  /* ---------- 历史页 ---------- */
+  const WEEKDAY = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+  function shiftDate(dateStr, delta) {
+    const d = parseDate(dateStr);
+    if (!d) return '';
+    d.setDate(d.getDate() + delta);
+    return fmtDate(d);
+  }
+  function dayHeading(date) {
+    const d = parseDate(date);
+    const wd = d ? WEEKDAY[d.getDay()] : '';
+    const rel = date === state.date ? '今天'
+      : date === shiftDate(state.date, -1) ? '昨天' : '';
+    return rel
+      ? `<b>${rel}</b><span class="day-date">${esc(date)} ${wd}</span>`
+      : `<b>${esc(date)}</b><span class="day-date">${wd}</span>`;
+  }
+  function hhmm(ts) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  // 按日期倒序分组，组内按作答时间正序（先今日题、后加练）
+  function renderHistory() {
+    const h = historyBook();
+    const dates = Object.keys(h)
+      .filter(date => h[date] && Object.keys(h[date]).length)
+      .sort()
+      .reverse();
+
+    if (!dates.length) {
+      view.innerHTML = `<div class="section-title">做题历史</div>
+        <div class="empty">还没有做题记录。<br>每做完一题都会记在这里（今日题、换一题加练、错题重做），按日期分组。</div>`;
+      return;
+    }
+
+    let total = 0;
+    const groups = dates.map(date => {
+      const entries = Object.values(h[date]).sort((a, b) => (a.ts || 0) - (b.ts || 0));
+      const okN = entries.filter(e => e.ok).length;
+
+      const items = entries.map(e => {
+        total++;
+        const q = state.byId.get(e.qid);
+        const set = q ? setOf(q) : {};
+        const mode = e.mode && e.mode !== 'today'
+          ? `<span class="mode-tag">${MODE_LABEL[e.mode] || e.mode}</span>` : '';
+        const when = hhmm(e.ts);
+        return `<div class="list-item hist-item" ${q ? `data-open="${esc(e.qid)}"` : ''}>
+          ${q && q.img ? `<img src="${esc(q.img)}" alt="">` : ''}
+          <div class="txt">
+            <div class="no">${esc(set.shortName || set.name || '')} · 第 ${esc(q ? q.no : '?')} 题${when ? ' · ' + when : ''}${mode}</div>
+            ${esc(q ? (q.text || '') : '（题库已更新，找不到这道题）')}
+          </div>
+          <span class="res ${e.ok ? 'ok' : 'bad'}">${e.ok ? '✔' : '✘'}</span>
+        </div>`;
+      }).join('');
+
+      return `<div class="day-head">
+        ${dayHeading(date)}
+        <span class="day-stat">${entries.length} 题 · ${okN} 对 ${entries.length - okN} 错</span>
+      </div>${items}`;
+    }).join('');
+
+    view.innerHTML = `<div class="section-title">做题历史（${total} 题 · ${dates.length} 天）</div>${groups}`;
+
+    view.querySelectorAll('[data-open]').forEach(el => {
+      el.addEventListener('click', () => openReview(el.dataset.open));
+    });
+  }
+
   function loadDailyQuestion() {
     const pool = cyclePool();
     if (!pool.length) { state.q = null; return; }
@@ -814,11 +952,14 @@
     const merged = QuizSync.merge({
       progress: read(STORE.progress, {}),
       wrong: read(STORE.wrong, {}),
-      fav: read(STORE.fav, {})
+      fav: read(STORE.fav, {}),
+      history: read(STORE.history, {})
     }, events);
     write(STORE.progress, merged.progress);
     write(STORE.wrong, merged.wrong);
     write(STORE.fav, merged.fav);
+    if (merged.history) write(STORE.history, merged.history);
+    seedHistory();                 // 云端带回来的打卡记录也补进历史
     renderBadge(); renderStreak(); render();
     if (showToast) toast(`已同步 ${events.length} 条云端记录`);
   }
@@ -859,6 +1000,7 @@
     }
 
     state.data.questions.forEach(q => state.byId.set(q.id, q));
+    seedHistory();                 // 把老版本的打卡记录回填成历史
     const total = practicePool().length;
     document.getElementById('sub').textContent =
       `${state.data.sets.length} 套卷 · ${total} 题 · 每天随机一题`;
