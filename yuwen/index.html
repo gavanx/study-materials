@@ -1123,22 +1123,27 @@
     state.isTestDate = !!override;
 
     try {
-      // GitHub Pages 偶尔慢/断流：每次 12 秒超时，最多试 3 次
-      let res = null;
-      for (let i = 0; i < 3; i++) {
-        try {
-          const ac = new AbortController();
-          const timer = setTimeout(() => ac.abort(), 12000);
-          res = await fetch('data/questions.json', { cache: 'no-cache', signal: ac.signal });
-          clearTimeout(timer);
-          if (res.ok) break;
-        } catch (err) {
-          if (i === 2) throw err;
-          await new Promise(r => setTimeout(r, 800 * (i + 1)));
+      // GitHub Pages 在部分网络很慢：先试本地 8 秒，再走 jsDelivr 镜像，整轮再来一次
+      const urls = [
+        'data/questions.json',
+        'https://cdn.jsdelivr.net/gh/gavanx/study-materials@main/yuwen/data/questions.json'
+      ];
+      let data = null;
+      let lastErr = null;
+      for (let round = 0; round < 2 && !data; round++) {
+        for (const url of urls) {
+          try {
+            const ac = new AbortController();
+            const timer = setTimeout(() => ac.abort(), (round === 0 && url.startsWith('data/')) ? 8000 : 15000);
+            const res = await fetch(url, { cache: 'no-cache', signal: ac.signal });
+            clearTimeout(timer);
+            if (res.ok) { data = await res.json(); break; }
+            lastErr = new Error(res.status);
+          } catch (err) { lastErr = err; }
         }
       }
-      if (!res || !res.ok) throw new Error(res ? res.status : 'network');
-      state.data = await res.json();
+      if (!data) throw lastErr || new Error('load failed');
+      state.data = data;
     } catch (e) {
       document.getElementById('view').innerHTML =
         `<div class="empty">题库加载失败。<br>请通过本地服务器或 GitHub Pages 打开本页
