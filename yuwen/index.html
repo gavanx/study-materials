@@ -1123,8 +1123,21 @@
     state.isTestDate = !!override;
 
     try {
-      const res = await fetch('data/questions.json', { cache: 'no-cache' });
-      if (!res.ok) throw new Error(res.status);
+      // GitHub Pages 偶尔慢/断流：每次 12 秒超时，最多试 3 次
+      let res = null;
+      for (let i = 0; i < 3; i++) {
+        try {
+          const ac = new AbortController();
+          const timer = setTimeout(() => ac.abort(), 12000);
+          res = await fetch('data/questions.json', { cache: 'no-cache', signal: ac.signal });
+          clearTimeout(timer);
+          if (res.ok) break;
+        } catch (err) {
+          if (i === 2) throw err;
+          await new Promise(r => setTimeout(r, 800 * (i + 1)));
+        }
+      }
+      if (!res || !res.ok) throw new Error(res ? res.status : 'network');
       state.data = await res.json();
     } catch (e) {
       document.getElementById('view').innerHTML =
